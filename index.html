@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ShowTrack - TV Tracker</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            surface: '#12141a',
+            card: '#1a1d26',
+            border: '#272b38'
+          }
+        }
+      }
+    };
+  </script>
+</head>
+<body class="bg-surface text-gray-100 min-h-screen font-sans antialiased">
+  <header class="border-b border-border bg-surface/90 backdrop-blur sticky top-0 z-20">
+    <div class="max-w-5xl mx-auto px-4 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+      <div class="flex items-center gap-2.5">
+        <span class="inline-block w-2.5 h-2.5 rounded-full bg-emerald-400"></span>
+        <h1 class="text-lg font-semibold tracking-tight text-white">ShowTrack</h1>
+        <span id="showCount" class="text-xs bg-card border border-border text-gray-400 px-2 py-0.5 rounded-full">0 shows</span>
+      </div>
+
+      <div class="flex items-center gap-2 text-xs">
+        <button onclick="exportData()" class="px-3 py-1.5 rounded-lg bg-card hover:bg-gray-800 border border-border text-gray-300 transition">
+          Export JSON
+        </button>
+        <label class="px-3 py-1.5 rounded-lg bg-card hover:bg-gray-800 border border-border text-gray-300 cursor-pointer transition">
+          Import JSON
+          <input type="file" id="importFile" accept=".json" class="hidden" onchange="importData(event)" />
+        </label>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-5xl mx-auto px-4 py-8 space-y-8">
+    <section class="relative">
+      <div class="relative">
+        <input
+          type="text"
+          id="searchInput"
+          placeholder="Search for a TV show (e.g. The Bear, Slow Horses, Severance)..."
+          autocomplete="off"
+          class="w-full bg-card border border-border focus:border-emerald-500 focus:outline-none rounded-xl px-4 py-3.5 text-sm text-white placeholder-gray-500 shadow-sm transition"
+        />
+        <span id="searchSpinner" class="hidden absolute right-4 top-3.5 text-xs text-gray-400">Searching...</span>
+      </div>
+      <div id="searchResults" class="hidden absolute left-0 right-0 mt-2 bg-card border border-border rounded-xl shadow-2xl overflow-hidden z-30 divide-y divide-border max-h-96 overflow-y-auto"></div>
+    </section>
+
+    <div class="flex items-center justify-between border-b border-border pb-3">
+      <div class="flex gap-2 text-xs font-medium">
+        <button onclick="setFilter('watching')" id="tab-watching" class="px-3 py-1.5 rounded-lg bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 transition">
+          Watching
+        </button>
+        <button onclick="setFilter('completed')" id="tab-completed" class="px-3 py-1.5 rounded-lg text-gray-400 hover:text-white transition">
+          Up to Date / Completed
+        </button>
+        <button onclick="setFilter('all')" id="tab-all" class="px-3 py-1.5 rounded-lg text-gray-400 hover:text-white transition">
+          All
+        </button>
+      </div>
+    </div>
+
+    <section id="watchlistGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4"></section>
+
+    <div id="emptyState" class="hidden text-center py-16 border border-dashed border-border rounded-2xl">
+      <p class="text-gray-400 text-sm">No shows in this view yet.</p>
+      <p class="text-gray-500 text-xs mt-1">Use the search bar above to add a show.</p>
+    </div>
+  </main>
+
+  <script>
+    const STORAGE_KEY = 'showtrack_watchlist_v1';
+    let watchlist = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+    let currentFilter = 'watching';
+    let searchTimeout = null;
+
+    const searchInput = document.getElementById('searchInput');
+    const searchResults = document.getElementById('searchResults');
+    const searchSpinner = document.getElementById('searchSpinner');
+    const watchlistGrid = document.getElementById('watchlistGrid');
+    const emptyState = document.getElementById('emptyState');
+    const showCount = document.getElementById('showCount');
+
+    function saveWatchlist() {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(watchlist));
+      renderWatchlist();
+    }
+
+    searchInput.addEventListener('input', (e) => {
+      clearTimeout(searchTimeout);
+      const query = e.target.value.trim();
+      if (!query) {
+        searchResults.classList.add('hidden');
+        searchSpinner.classList.add('hidden');
+        return;
+      }
+      searchSpinner.classList.remove('hidden');
+      searchTimeout = setTimeout(() => searchShows(query), 300);
+    });
+
+    document.addEventListener('click', (e) => {
+      if (!searchInput.contains(e.target) && !searchResults.contains(e.target)) {
+        searchResults.classList.add('hidden');
+      }
+    });
+
+    async function searchShows(query) {
+      try {
+        const res = await fetch(`https://api.tvmaze.com/search/shows?q=${encodeURIComponent(query)}`);
+        if (!res.ok) throw new Error(`TVMaze returned ${res.status}`);
+        const data = await res.json();
+        searchSpinner.classList.add('hidden');
+
+        if (!data.length) {
+          searchResults.innerHTML = `<div class="p-4 text-xs text-gray-400">No shows found for "${escapeHtml(query)}".</div>`;
+          searchResults.classList.remove('hidden');
+          return;
+        }
+
+        searchResults.innerHTML = data.slice(0, 6).map(({ show }) => {
+          const alreadyAdded = watchlist.some(item => item.id === show.id);
+          const year = show.premiered ? show.premiered.slice(0, 4) : 'TBA';
+          const network = show.network?.name || show.webChannel?.name || '';
+          const poster = show.image?.medium || 'https://via.placeholder.com/60x85/1a1d26/6b7280?text=TV';
+
+          return `
+            <div class="flex items-center justify-between p-3 hover:bg-surface/60 transition">
+              <div class="flex items-center gap-3 min-w-0">
+                <img src="${escapeHtml(poster)}" alt="" class="w-10 h-14 object-cover rounded bg-surface shrink-0" />
+                <div class="min-w-0">
+                  <p class="text-sm font-medium text-white truncate">${escapeHtml(show.name)}</p>
+                  <p class="text-xs text-gray-400">${year} ${network ? '• ' + escapeHtml(network) : ''} • ${escapeHtml(show.status)}</p>
+                </div>
+              </div>
+              <button
+                onclick="addShow(${Number(show.id)})"
+                ${alreadyAdded ? 'disabled' : ''}
+                class="ml-3 shrink-0 px-3 py-1.5 rounded-lg text-xs font-medium transition ${
+                  alreadyAdded
+                    ? 'bg-gray-800 text-gray-500 cursor-default'
+                    : 'bg-emerald-500 hover:bg-emerald-400 text-gray-950'
+                }">
+                ${alreadyAdded ? 'Added' : '+ Track'}
+              </button>
+            </div>
+          `;
+        }).join('');
+
+        searchResults.classList.remove('hidden');
+      } catch (err) {
+        searchSpinner.classList.add('hidden');
+        searchResults.innerHTML = '<div class="p-4 text-xs text-rose-300">Could not search TVMaze. Please try again.</div>';
+        searchResults.classList.remove('hidden');
+        console.error(err);
+      }
+    }
+
+    async function addShow(showId) {
+      if (watchlist.some(item => item.id === showId)) return;
+      searchResults.classList.add('hidden');
+      searchInput.value = '';
+
+      try {
+        const [showRes, epRes] = await Promise.all([
+          fetch(`https://api.tvmaze.com/shows/${showId}`),
+          fetch(`https://api.tvmaze.com/shows/${showId}/episodes`)
+        ]);
+        if (!showRes.ok || !epRes.ok) throw new Error('TVMaze returned an error');
+        const show = await showRes.json();
+        const episodes = await epRes.json();
+
+        const standardEpisodes = episodes
+          .filter(ep => ep.number !== null)
+          .map(ep => ({
+            id: ep.id,
+            season: ep.season,
+            number: ep.number,
+            name: ep.name,
+            airdate: ep.airdate
+          }));
+
+        watchlist.unshift({
+          id: show.id,
+          name: show.name,
+          status: show.status,
+          network: show.network?.name || show.webChannel?.name || '',
+          poster: show.image?.medium || '',
+          watchedCount: 0,
+          episodes: standardEpisodes
+        });
+
+        saveWatchlist();
+      } catch (err) {
+        alert('Could not load show details. Please try again.');
+        console.error(err);
+      }
+    }
+
+    function advanceEpisode(showId, delta) {
+      const show = watchlist.find(s => s.id === showId);
+      if (!show) return;
+      show.episodes = Array.isArray(show.episodes) ? show.episodes : [];
+      show.watchedCount = Math.max(0, Math.min(show.episodes.length, (show.watchedCount || 0) + delta));
+      saveWatchlist();
+    }
+
+    async function refreshEpisodes(showId) {
+      const show = watchlist.find(s => s.id === showId);
+      if (!show) return;
+      try {
+        const [showRes, epRes] = await Promise.all([
+          fetch(`https://api.tvmaze.com/shows/${showId}`),
+          fetch(`https://api.tvmaze.com/shows/${showId}/episodes`)
+        ]);
+        if (!showRes.ok || !epRes.ok) throw new Error('TVMaze returned an error');
+        const freshShow = await showRes.json();
+        const freshEps = await epRes.json();
+        show.status = freshShow.status;
+        show.network = freshShow.network?.name || freshShow.webChannel?.name || show.network;
+        show.poster = freshShow.image?.medium || show.poster;
+        show.episodes = freshEps
+          .filter(ep => ep.number !== null)
+          .map(ep => ({
+            id: ep.id,
+            season: ep.season,
+            number: ep.number,
+            name: ep.name,
+            airdate: ep.airdate
+          }));
+        show.watchedCount = Math.min(show.watchedCount || 0, show.episodes.length);
+        saveWatchlist();
+      } catch (err) {
+        console.error('Refresh failed', err);
+        alert('Could not refresh episodes. Please try again.');
+      }
+    }
+
+    function removeShow(showId) {
+      watchlist = watchlist.filter(s => s.id !== showId);
+      saveWatchlist();
+    }
+
+    function setFilter(filter) {
+      currentFilter = filter;
+      ['watching', 'completed', 'all'].forEach(tab => {
+        const el = document.getElementById(`tab-${tab}`);
+        if (tab === filter) {
+          el.className = 'px-3 py-1.5 rounded-lg bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 transition';
+        } else {
+          el.className = 'px-3 py-1.5 rounded-lg text-gray-400 hover:text-white transition';
+        }
+      });
+      renderWatchlist();
+    }
+
+    function renderWatchlist() {
+      showCount.textContent = `${watchlist.length} ${watchlist.length === 1 ? 'show' : 'shows'}`;
+
+      const filtered = watchlist.filter(show => {
+        show.episodes = Array.isArray(show.episodes) ? show.episodes : [];
+        show.watchedCount = Number.isInteger(show.watchedCount) ? show.watchedCount : 0;
+        const isUpToDate = show.episodes.length > 0 && show.watchedCount >= show.episodes.length;
+        if (currentFilter === 'watching') return !isUpToDate;
+        if (currentFilter === 'completed') return isUpToDate;
+        return true;
+      });
+
+      if (!filtered.length) {
+        watchlistGrid.innerHTML = '';
+        emptyState.classList.remove('hidden');
+        return;
+      }
+
+      emptyState.classList.add('hidden');
+      const today = new Date().toISOString().split('T')[0];
+
+      watchlistGrid.innerHTML = filtered.map(show => {
+        const total = show.episodes.length;
+        const watched = show.watchedCount;
+        const pct = total > 0 ? Math.round((watched / total) * 100) : 0;
+        const nextEp = show.episodes[watched];
+
+        let nextLabel = '';
+        let badgeHtml = '';
+
+        if (!nextEp) {
+          nextLabel = show.status === 'Ended' ? 'Series completed' : 'All aired episodes watched';
+          badgeHtml = `<span class="text-[11px] px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">Up to date</span>`;
+        } else {
+          const code = `S${String(nextEp.season).padStart(2, '0')}E${String(nextEp.number).padStart(2, '0')}`;
+          nextLabel = `${code} • ${escapeHtml(nextEp.name)}`;
+          if (nextEp.airdate && nextEp.airdate > today) {
+            badgeHtml = `<span class="text-[11px] px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20">Airs ${escapeHtml(nextEp.airdate)}</span>`;
+          } else {
+            badgeHtml = `<span class="text-[11px] px-2 py-0.5 rounded bg-sky-500/10 text-sky-300 border border-sky-500/20">Ready to watch</span>`;
+          }
+        }
+
+        return `
+          <article class="bg-card border border-border rounded-xl p-4 flex flex-col justify-between gap-4 hover:border-gray-700 transition">
+            <div class="flex gap-3.5">
+              <img
+                src="${escapeHtml(show.poster || 'https://via.placeholder.com/80x112/12141a/6b7280?text=TV')}"
+                alt="${escapeHtml(show.name)}"
+                class="w-16 h-24 object-cover rounded-lg bg-surface shrink-0"
+              />
+              <div class="min-w-0 flex-1">
+                <div class="flex items-start justify-between gap-2">
+                  <h2 class="font-semibold text-white text-sm leading-snug truncate" title="${escapeHtml(show.name)}">
+                    ${escapeHtml(show.name)}
+                  </h2>
+                  <button onclick="removeShow(${Number(show.id)})" title="Remove show" class="text-gray-500 hover:text-rose-400 text-xs px-1 transition">
+                    ✕
+                  </button>
+                </div>
+                <p class="text-xs text-gray-400 mt-0.5">${escapeHtml(show.network)} • ${escapeHtml(show.status)}</p>
+                <div class="mt-2">${badgeHtml}</div>
+              </div>
+            </div>
+
+            <div class="bg-surface/80 border border-border/80 rounded-lg px-3 py-2">
+              <p class="text-[11px] uppercase tracking-wider text-gray-500 font-medium">Up Next</p>
+              <p class="text-xs text-gray-200 truncate mt-0.5" title="${nextLabel}">${nextLabel}</p>
+            </div>
+
+            <div class="space-y-2.5">
+              <div class="flex items-center justify-between text-xs text-gray-400">
+                <span>${watched} / ${total} episodes</span>
+                <span>${pct}%</span>
+              </div>
+              <div class="w-full h-1.5 bg-surface rounded-full overflow-hidden">
+                <div class="h-full bg-emerald-400 transition-all duration-300" style="width: ${pct}%"></div>
+              </div>
+
+              <div class="flex items-center justify-between pt-1">
+                <div class="flex items-center gap-1.5">
+                  <button
+                    onclick="advanceEpisode(${Number(show.id)}, -1)"
+                    ${watched === 0 ? 'disabled' : ''}
+                    title="Undo last episode"
+                    class="px-2.5 py-1.5 rounded-lg bg-surface hover:bg-gray-800 border border-border text-xs text-gray-300 disabled:opacity-40 transition">
+                    −1
+                  </button>
+                  <button
+                    onclick="refreshEpisodes(${Number(show.id)})"
+                    title="Check for new episodes"
+                    class="px-2.5 py-1.5 rounded-lg bg-surface hover:bg-gray-800 border border-border text-xs text-gray-400 hover:text-white transition">
+                    ↻
+                  </button>
+                </div>
+
+                <button
+                  onclick="advanceEpisode(${Number(show.id)}, 1)"
+                  ${!nextEp ? 'disabled' : ''}
+                  class="px-3.5 py-1.5 rounded-lg text-xs font-medium transition ${
+                    nextEp
+                      ? 'bg-emerald-500 hover:bg-emerald-400 text-gray-950'
+                      : 'bg-surface text-gray-500 border border-border cursor-default'
+                  }">
+                  ${nextEp ? '✓ Watched Next' : 'Caught Up'}
+                </button>
+              </div>
+            </div>
+          </article>
+        `;
+      }).join('');
+    }
+
+    function exportData() {
+      const blob = new Blob([JSON.stringify(watchlist, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `showtrack-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    }
+
+    function importData(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        try {
+          const imported = JSON.parse(e.target.result);
+          if (!Array.isArray(imported)) throw new Error('Backup must contain an array');
+          watchlist = imported
+            .filter(show => show && Number.isFinite(Number(show.id)))
+            .map(show => ({
+              id: Number(show.id),
+              name: String(show.name || 'Unknown show'),
+              status: String(show.status || 'Unknown'),
+              network: String(show.network || ''),
+              poster: String(show.poster || ''),
+              watchedCount: Math.max(0, Number.isInteger(show.watchedCount) ? show.watchedCount : 0),
+              episodes: Array.isArray(show.episodes) ? show.episodes : []
+            }));
+          saveWatchlist();
+        } catch (err) {
+          alert('Invalid JSON backup file.');
+          console.error(err);
+        } finally {
+          event.target.value = '';
+        }
+      };
+      reader.readAsText(file);
+    }
+
+    function escapeHtml(str) {
+      return String(str || '').replace(/[&<>"']/g, m => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[m]));
+    }
+
+    renderWatchlist();
+  </script>
+</body>
+</html>
