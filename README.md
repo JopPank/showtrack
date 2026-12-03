@@ -5,6 +5,7 @@ A responsive TV watchlist hosted as a static GitHub Pages site.
 ## Features
 
 - Search shows through the TVMaze API.
+- Sort show titles A–Z or Z–A with a toggle.
 - Track watched episodes, undo progress, or mark one selected season watched.
 - Marking a season affects only that season; episodes in other seasons stay unchanged.
 - Refresh a show for newly added episodes.

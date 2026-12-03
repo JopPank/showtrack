@@ -56,8 +56,8 @@
       <div id="searchResults" class="hidden absolute left-0 right-0 mt-2 bg-card border border-border rounded-xl shadow-2xl overflow-hidden z-30 divide-y divide-border max-h-96 overflow-y-auto"></div>
     </section>
 
-    <div class="flex items-center justify-between border-b border-border pb-3">
-      <div class="flex gap-2 text-xs font-medium">
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
+      <div class="flex flex-wrap gap-2 text-xs font-medium">
         <button onclick="setFilter('watching')" id="tab-watching" class="px-3 py-1.5 rounded-lg bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 transition">
           Watching
         </button>
@@ -68,6 +68,15 @@
           All
         </button>
       </div>
+      <button
+        onclick="toggleSortOrder()"
+        id="sortToggle"
+        type="button"
+        class="px-3 py-1.5 rounded-lg bg-card border border-border text-gray-300 hover:text-white transition"
+        aria-pressed="true"
+      >
+        Title: A–Z
+      </button>
     </div>
 
     <section id="watchlistGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4"></section>
@@ -80,8 +89,10 @@
 
   <script>
     const STORAGE_KEY = 'showtrack_watchlist_v1';
+    const SORT_KEY = 'showtrack_sort_order_v1';
     let watchlist = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
     let currentFilter = 'watching';
+    let sortAscending = localStorage.getItem(SORT_KEY) !== 'desc';
     let searchTimeout = null;
 
     const searchInput = document.getElementById('searchInput');
@@ -90,6 +101,7 @@
     const watchlistGrid = document.getElementById('watchlistGrid');
     const emptyState = document.getElementById('emptyState');
     const showCount = document.getElementById('showCount');
+    const sortToggle = document.getElementById('sortToggle');
 
     function saveWatchlist() {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(watchlist));
@@ -323,6 +335,20 @@
       renderWatchlist();
     }
 
+    function toggleSortOrder() {
+      sortAscending = !sortAscending;
+      localStorage.setItem(SORT_KEY, sortAscending ? 'asc' : 'desc');
+      updateSortToggle();
+      renderWatchlist();
+    }
+
+    function updateSortToggle() {
+      const direction = sortAscending ? 'A–Z' : 'Z–A';
+      sortToggle.textContent = `Title: ${direction}`;
+      sortToggle.setAttribute('aria-label', `Sort titles ${sortAscending ? 'A to Z' : 'Z to A'}`);
+      sortToggle.setAttribute('aria-pressed', String(sortAscending));
+    }
+
     function renderWatchlist() {
       showCount.textContent = `${watchlist.length} ${watchlist.length === 1 ? 'show' : 'shows'}`;
 
@@ -333,6 +359,14 @@
         if (currentFilter === 'watching') return !isUpToDate;
         if (currentFilter === 'completed') return isUpToDate;
         return true;
+      });
+      filtered.sort((a, b) => {
+        const order = String(a.name || '').localeCompare(
+          String(b.name || ''),
+          undefined,
+          { sensitivity: 'base', numeric: true }
+        );
+        return sortAscending ? order : -order;
       });
 
       if (!filtered.length) {
@@ -511,6 +545,7 @@
       }[m]));
     }
 
+    updateSortToggle();
     renderWatchlist();
   </script>
 </body>
