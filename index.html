@@ -96,6 +96,40 @@
       renderWatchlist();
     }
 
+    function episodeKey(episode) {
+      if (episode.id !== null && episode.id !== undefined) {
+        return `id:${episode.id}`;
+      }
+      return `season:${episode.season}:episode:${episode.number}`;
+    }
+
+    function getWatchedEpisodeIds(show) {
+      const episodes = Array.isArray(show.episodes) ? show.episodes : [];
+      const availableIds = new Set(episodes.map(episodeKey));
+      const legacyCount = Number.isInteger(show.watchedCount)
+        ? Math.max(0, Math.min(episodes.length, show.watchedCount))
+        : 0;
+      const storedIds = Array.isArray(show.watchedEpisodeIds)
+        ? show.watchedEpisodeIds
+        : episodes.slice(0, legacyCount).map(episodeKey);
+      const storedIdSet = new Set(
+        storedIds.map(String).filter(id => availableIds.has(id))
+      );
+      const orderedIds = episodes.map(episodeKey).filter(id => storedIdSet.has(id));
+      const watchedIds = new Set(orderedIds);
+      show.watchedEpisodeIds = orderedIds;
+      show.watchedCount = watchedIds.size;
+      return watchedIds;
+    }
+
+    function setWatchedEpisodeIds(show, watchedIds) {
+      const watchedIdSet = new Set([...watchedIds].map(String));
+      show.watchedEpisodeIds = show.episodes
+        .map(episodeKey)
+        .filter(id => watchedIdSet.has(id));
+      show.watchedCount = show.watchedEpisodeIds.length;
+    }
+
     searchInput.addEventListener('input', (e) => {
       clearTimeout(searchTimeout);
       const query = e.target.value.trim();
@@ -196,6 +230,7 @@
           network: show.network?.name || show.webChannel?.name || '',
           poster: show.image?.medium || '',
           watchedCount: 0,
+          watchedEpisodeIds: [],
           episodes: standardEpisodes
         });
 
@@ -210,7 +245,31 @@
       const show = watchlist.find(s => s.id === showId);
       if (!show) return;
       show.episodes = Array.isArray(show.episodes) ? show.episodes : [];
-      show.watchedCount = Math.max(0, Math.min(show.episodes.length, (show.watchedCount || 0) + delta));
+      const watchedIds = getWatchedEpisodeIds(show);
+      if (delta > 0) {
+        const nextEpisode = show.episodes.find(ep => !watchedIds.has(episodeKey(ep)));
+        if (nextEpisode) watchedIds.add(episodeKey(nextEpisode));
+      } else if (delta < 0) {
+        const lastWatched = show.episodes.findLast
+          ? show.episodes.findLast(ep => watchedIds.has(episodeKey(ep)))
+          : [...show.episodes].reverse().find(ep => watchedIds.has(episodeKey(ep)));
+        if (lastWatched) watchedIds.delete(episodeKey(lastWatched));
+      }
+      setWatchedEpisodeIds(show, watchedIds);
+      saveWatchlist();
+    }
+
+    function markSeasonWatched(showId, seasonValue) {
+      const show = watchlist.find(s => s.id === showId);
+      if (!show || seasonValue === '') return;
+      const season = Number(seasonValue);
+      if (!Number.isInteger(season)) return;
+
+      const watchedIds = getWatchedEpisodeIds(show);
+      const seasonEpisodes = show.episodes.filter(ep => Number(ep.season) === season);
+      if (!seasonEpisodes.length) return;
+      seasonEpisodes.forEach(ep => watchedIds.add(episodeKey(ep)));
+      setWatchedEpisodeIds(show, watchedIds);
       saveWatchlist();
     }
 
@@ -225,6 +284,7 @@
         if (!showRes.ok || !epRes.ok) throw new Error('TVMaze returned an error');
         const freshShow = await showRes.json();
         const freshEps = await epRes.json();
+        const watchedIds = getWatchedEpisodeIds(show);
         show.status = freshShow.status;
         show.network = freshShow.network?.name || freshShow.webChannel?.name || show.network;
         show.poster = freshShow.image?.medium || show.poster;
@@ -237,7 +297,7 @@
             name: ep.name,
             airdate: ep.airdate
           }));
-        show.watchedCount = Math.min(show.watchedCount || 0, show.episodes.length);
+        setWatchedEpisodeIds(show, watchedIds);
         saveWatchlist();
       } catch (err) {
         console.error('Refresh failed', err);
@@ -268,8 +328,8 @@
 
       const filtered = watchlist.filter(show => {
         show.episodes = Array.isArray(show.episodes) ? show.episodes : [];
-        show.watchedCount = Number.isInteger(show.watchedCount) ? show.watchedCount : 0;
-        const isUpToDate = show.episodes.length > 0 && show.watchedCount >= show.episodes.length;
+        const watchedIds = getWatchedEpisodeIds(show);
+        const isUpToDate = show.episodes.length > 0 && watchedIds.size >= show.episodes.length;
         if (currentFilter === 'watching') return !isUpToDate;
         if (currentFilter === 'completed') return isUpToDate;
         return true;
@@ -286,9 +346,32 @@
 
       watchlistGrid.innerHTML = filtered.map(show => {
         const total = show.episodes.length;
-        const watched = show.watchedCount;
+        const watchedIds = getWatchedEpisodeIds(show);
+        const watched = watchedIds.size;
         const pct = total > 0 ? Math.round((watched / total) * 100) : 0;
-        const nextEp = show.episodes[watched];
+        const nextEp = show.episodes.find(ep => !watchedIds.has(episodeKey(ep)));
+        const seasons = [...new Set(
+          show.episodes.map(ep => Number(ep.season)).filter(Number.isInteger)
+        )].sort((a, b) => a - b);
+        const seasonControls = seasons.length
+          ? `
+              <div class="flex items-center gap-2">
+                <label class="sr-only" for="season-select-${Number(show.id)}">Select season</label>
+                <select
+                  id="season-select-${Number(show.id)}"
+                  class="min-h-9 rounded-lg bg-surface border border-border px-2 text-xs text-gray-300"
+                >
+                  ${seasons.map(season => `<option value="${season}">Season ${season}</option>`).join('')}
+                </select>
+                <button
+                  onclick="markSeasonWatched(${Number(show.id)}, document.getElementById('season-select-${Number(show.id)}').value)"
+                  class="flex-1 px-2.5 py-1.5 rounded-lg bg-surface hover:bg-gray-800 border border-border text-xs text-gray-300 transition"
+                >
+                  Mark season watched
+                </button>
+              </div>
+            `
+          : '';
 
         let nextLabel = '';
         let badgeHtml = '';
@@ -341,6 +424,7 @@
               <div class="w-full h-1.5 bg-surface rounded-full overflow-hidden">
                 <div class="h-full bg-emerald-400 transition-all duration-300" style="width: ${pct}%"></div>
               </div>
+              ${seasonControls}
 
               <div class="flex items-center justify-between pt-1">
                 <div class="flex items-center gap-1.5">
@@ -405,6 +489,9 @@
               network: String(show.network || ''),
               poster: String(show.poster || ''),
               watchedCount: Math.max(0, Number.isInteger(show.watchedCount) ? show.watchedCount : 0),
+              watchedEpisodeIds: Array.isArray(show.watchedEpisodeIds)
+                ? show.watchedEpisodeIds.map(String)
+                : undefined,
               episodes: Array.isArray(show.episodes) ? show.episodes : []
             }));
           saveWatchlist();
